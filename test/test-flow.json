@@ -1,0 +1,183 @@
+[
+  {
+    "id": "t_tab",
+    "type": "tab",
+    "label": "OPCUA recovery test"
+  },
+  {
+    "id": "t_ep",
+    "type": "opcua client endpoint",
+    "endpoint": "opc.tcp://host.containers.internal:4841",
+    "securityPolicy": "None",
+    "userIdentity": "Anonymous",
+    "name": "fault-server"
+  },
+  {
+    "id": "t_injA",
+    "type": "inject",
+    "z": "t_tab",
+    "name": "sub A",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "payload": "{\"counter\":\"ns=1;s=Counter\"}",
+    "payloadType": "json",
+    "once": true,
+    "onceDelay": "2",
+    "repeat": "",
+    "x": 120,
+    "y": 80,
+    "wires": [
+      [
+        "t_subA"
+      ]
+    ]
+  },
+  {
+    "id": "t_subA",
+    "type": "opcua client",
+    "z": "t_tab",
+    "name": "Sub-A",
+    "endpoint": "t_ep",
+    "mode": "subscribe",
+    "depth": 1,
+    "publishingInterval": 1000,
+    "samplingInterval": 100,
+    "queueSize": 10,
+    "x": 300,
+    "y": 80,
+    "wires": [
+      [
+        "t_dbgA"
+      ]
+    ]
+  },
+  {
+    "id": "t_dbgA",
+    "type": "debug",
+    "z": "t_tab",
+    "name": "DATA-A",
+    "active": true,
+    "tosidebar": false,
+    "console": true,
+    "complete": "payload.counter.value",
+    "targetType": "msg",
+    "x": 480,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "t_injB",
+    "type": "inject",
+    "z": "t_tab",
+    "name": "sub B",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "payload": "{\"counter\":\"ns=1;s=Counter\"}",
+    "payloadType": "json",
+    "once": true,
+    "onceDelay": "2",
+    "repeat": "",
+    "x": 120,
+    "y": 160,
+    "wires": [
+      [
+        "t_subB"
+      ]
+    ]
+  },
+  {
+    "id": "t_subB",
+    "type": "opcua client",
+    "z": "t_tab",
+    "name": "Sub-B",
+    "endpoint": "t_ep",
+    "mode": "subscribe",
+    "depth": 1,
+    "publishingInterval": 1000,
+    "samplingInterval": 100,
+    "queueSize": 10,
+    "x": 300,
+    "y": 160,
+    "wires": [
+      [
+        "t_dbgB"
+      ]
+    ]
+  },
+  {
+    "id": "t_dbgB",
+    "type": "debug",
+    "z": "t_tab",
+    "name": "DATA-B",
+    "active": true,
+    "tosidebar": false,
+    "console": true,
+    "complete": "payload.counter.value",
+    "targetType": "msg",
+    "x": 480,
+    "y": 160,
+    "wires": []
+  },
+  {
+    "id": "t_injC",
+    "type": "inject",
+    "z": "t_tab",
+    "name": "read every 2s",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "payload": "{\"counter\":\"ns=1;s=Counter\"}",
+    "payloadType": "json",
+    "once": true,
+    "onceDelay": "3",
+    "repeat": "2",
+    "x": 120,
+    "y": 240,
+    "wires": [
+      [
+        "t_readC"
+      ]
+    ]
+  },
+  {
+    "id": "t_readC",
+    "type": "opcua client",
+    "z": "t_tab",
+    "name": "Reader-C",
+    "endpoint": "t_ep",
+    "mode": "read",
+    "depth": 1,
+    "publishingInterval": 1000,
+    "samplingInterval": 100,
+    "queueSize": 10,
+    "x": 300,
+    "y": 240,
+    "wires": [
+      [
+        "t_dbgC"
+      ]
+    ]
+  },
+  {
+    "id": "t_dbgC",
+    "type": "debug",
+    "z": "t_tab",
+    "name": "DATA-C",
+    "active": true,
+    "tosidebar": false,
+    "console": true,
+    "complete": "payload.counter.value",
+    "targetType": "msg",
+    "x": 480,
+    "y": 240,
+    "wires": []
+  }
+]
