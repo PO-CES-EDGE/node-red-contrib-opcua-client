@@ -49,6 +49,12 @@ const RECOVERY_NO_PROGRESS = 60000;
 const INITIALIZATION_TIMEOUT = 10000;
 const CLOSE_TIMEOUT = 5000; // bound cleanup when a server does not acknowledge close
 
+// A subscription must deliver data or a keep-alive at least every
+// publishingInterval * maxKeepAliveCount. Silence much longer than that means the
+// session's publish loop has stopped, which only a new session fixes.
+const SUBSCRIPTION_SILENCE_FACTOR = 3;
+const MIN_SUBSCRIPTION_SILENCE = 30000;
+
 // A client can look connected while every CreateSession on it fails. Recreate it only
 // after this many failures in a row with no session created on this endpoint in between.
 const SESSION_FAILURES_BEFORE_RECOVERY = 5;
@@ -220,6 +226,12 @@ async function initializeSubscription(node) {
     node.debug("Subscription created");
 
     node.subscription = subscription;
+    node.lastSubscriptionActivity = Date.now();
+    const touch = () => {
+        if (subscription === node.subscription) node.lastSubscriptionActivity = Date.now();
+    };
+    subscription.on("keepalive", touch);
+    subscription.on("received_notifications", touch);
     subscription.on("terminated", () => node.recoverSubscription(subscription));
 }
 
@@ -475,6 +487,7 @@ module.exports = function(RED) {
 
         node.session = null;
         node.subscription = null;
+        node.lastSubscriptionActivity = 0;
         node.closing = false;
 
         // NOTE: session and subscription changes run one at a time, otherwise a reconnection
@@ -655,6 +668,22 @@ module.exports = function(RED) {
             });
         };
 
+        // A subscription that stops publishing (e.g. node-opcua's publish engine throttled to zero
+        // after BadTooManyPublishRequests) keeps a green status but delivers nothing: rebuild the session
+        const silenceWatchdog = () => {
+            const subscription = node.subscription;
+            if (node.closing || !subscription || node.endpoint.state !== CONNECTED) return;
+            const keepAlivePeriod = subscription.publishingInterval * subscription.maxKeepAliveCount;
+            const limit = Math.max(MIN_SUBSCRIPTION_SILENCE, keepAlivePeriod * SUBSCRIPTION_SILENCE_FACTOR);
+            const silentFor = Date.now() - node.lastSubscriptionActivity;
+            if (silentFor >= limit) {
+                node.recoverSession(node.session, `no data or keep-alive from the subscription for ${Math.round(silentFor / 1000)}s`);
+            }
+        };
+        if (node.mode === "subscribe" || node.mode === "alarm") {
+            node.silenceTimer = setInterval(silenceWatchdog, RECOVERY_CHECK_INTERVAL);
+        }
+
         node.endpoint.on("CONNECTING", onConnecting);
         node.endpoint.on("CONNECTED", onConnected);
         node.endpoint.on("ERROR", onError);
@@ -727,6 +756,7 @@ module.exports = function(RED) {
         node.on("close", async (done) => {
             node.closing = true;
             node.cancelRetry();
+            clearInterval(node.silenceTimer);
             node.monitoringRevision++;
             // NOTE: the endpoint may outlive this node (partial deploy), so the listeners must be removed
             node.endpoint.removeListener("CONNECTING", onConnecting);
