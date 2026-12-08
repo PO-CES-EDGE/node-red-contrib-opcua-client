@@ -49,6 +49,12 @@ const RECOVERY_NO_PROGRESS = 60000;
 const INITIALIZATION_TIMEOUT = 10000;
 const CLOSE_TIMEOUT = 5000; // bound cleanup when a server does not acknowledge close
 
+// A client can look connected while every CreateSession on it fails. Recreate it only
+// after this many failures in a row with no session created on this endpoint in between.
+const SESSION_FAILURES_BEFORE_RECOVERY = 5;
+// Several nodes failing together fill the count at once: recreate at most once per interval
+const SESSION_RECOVERY_INTERVAL = 60000;
+
 // Temporary server capacity failures can be retried without replacing the shared client.
 const TEMPORARY_CAPACITY_ERROR = /BadTooManySessions|BadTooManySubscriptions|BadTooManyMonitoredItems|BadResourceUnavailable|BadServerTooBusy|BadOutOfMemory|BadTcpNotEnoughResources/;
 
@@ -86,6 +92,20 @@ function withTimeout(promise, ms, operation) {
         timer = setTimeout(() => reject(new Error(`${operation} timed out after ${ms} ms`)), ms);
     });
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// Some node-opcua failures carry an empty message; keep whatever else identifies them
+function describeError(error) {
+    if (!error || typeof error !== "object") return `${error}`;
+    const details = [];
+    if (error.name && error.name !== "Error") details.push(`name=${error.name}`);
+    if (error.code) details.push(`code=${error.code}`);
+    if (error.statusCode) details.push(`statusCode=${error.statusCode.toString()}`);
+    if (Array.isArray(error.errors)) {
+        details.push(`errors=[${error.errors.map((e) => (e && e.message) || `${e}`).join("; ")}]`);
+    }
+    const message = error.message || "(empty error message)";
+    return details.length ? `${message} (${details.join(", ")})` : message;
 }
 
 const DISCONNECTED = 0;
@@ -340,6 +360,7 @@ module.exports = function(RED) {
             const oldClient = this.client;
             this.client = null;
             this.state = CONNECTING;
+            this.sessionFailures = 0;
             // Sessions belong to the old client, the client nodes must drop them
             this.emit("RESET");
             this.emit("CONNECTING");
@@ -360,6 +381,24 @@ module.exports = function(RED) {
         this.recover = (reason) => {
             if (this.closing || this.recycling) return;
             recycleClient(reason).catch((error) => this.error(`Client recovery failed: ${error}`));
+        };
+
+        // Any session created on this client proves it works; failures in a row with none suggest it does not
+        this.sessionFailures = 0;
+        this.lastSessionRecovery = 0;
+        this.reportSessionResult = (succeeded, reason) => {
+            if (succeeded) {
+                this.sessionFailures = 0;
+                return;
+            }
+            this.sessionFailures++;
+            if (this.sessionFailures >= SESSION_FAILURES_BEFORE_RECOVERY &&
+                Date.now() - this.lastSessionRecovery >= SESSION_RECOVERY_INTERVAL) {
+                this.lastSessionRecovery = Date.now();
+                const count = this.sessionFailures;
+                this.sessionFailures = 0;
+                this.recover(`${count} session creations failed in a row (last: ${reason})`);
+            }
         };
 
         const watchdog = () => {
@@ -453,16 +492,18 @@ module.exports = function(RED) {
             node.retryTimer = null;
             node.retryDelay = 1000;
         };
-        node.scheduleRetry = (error) => {
-            if (!TEMPORARY_CAPACITY_ERROR.test(`${error.message || error}`)) return;
+        // anyError: retry whatever the failure was (used when this node has no session at all)
+        node.scheduleRetry = (error, anyError = false) => {
+            if (!anyError && !TEMPORARY_CAPACITY_ERROR.test(`${error.message || error}`)) return;
             if (node.closing || node.retryTimer || node.endpoint.state !== CONNECTED) return;
             const revision = node.monitoringRevision;
             node.retryTimer = setTimeout(() => {
                 node.retryTimer = null;
                 serialize(async () => {
-                    if (node.closing || revision !== node.monitoringRevision || node.endpoint.state !== CONNECTED) return;
+                    if (node.closing || node.endpoint.state !== CONNECTED) return;
+                    // A missing session is always rebuilt; a monitoring retry is dropped if msg.reset changed the items
                     if (!node.session) await setupSession();
-                    else await node.restoreMonitoring();
+                    else if (revision === node.monitoringRevision) await node.restoreMonitoring();
                 });
             }, node.retryDelay);
             node.retryDelay = Math.min(node.retryDelay * 2, 10000);
@@ -480,6 +521,7 @@ module.exports = function(RED) {
             try {
                 await initializeSession(node);
                 if (node.closing || !node.session) return;
+                node.endpoint.reportSessionResult(true);
                 node.cancelRetry();
 
                 if (node.mode === "subscribe" || node.mode === "alarm") {
@@ -490,9 +532,18 @@ module.exports = function(RED) {
             }
             catch (error) {
                 if (node.closing) return;
-                node.scheduleRetry(error);
-                node.error(`Error initializing OPC UA session: ${error}`);
+                const description = describeError(error);
+                node.error(`Error initializing OPC UA session: ${description}`);
+                if (error && error.stack) node.debug(error.stack);
                 node.status({ fill: "red", shape: "dot", text: "error" });
+                // NOTE: while the endpoint looks connected nothing else rebuilds this node's session:
+                // retry with backoff whatever the error. If the client itself is broken, the endpoint
+                // recreates it after repeated failures; its RESET/CONNECTING then cancel this retry
+                // and replace the status above with "connecting". A full server is not fixed by a new client.
+                if (!TEMPORARY_CAPACITY_ERROR.test(`${error && error.message || error}`)) {
+                    node.endpoint.reportSessionResult(false, description);
+                }
+                node.scheduleRetry(error, true);
             }
         };
 
